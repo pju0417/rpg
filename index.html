@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>협동 도트 액션 RPG</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #14121c; overflow: hidden; }
+      body { font-family: system-ui, "Malgun Gothic", sans-serif; color: #f2efe6; user-select: none; }
+      #game { width: 100%; height: 100%; cursor: crosshair; }
+      #hud { position: fixed; inset: 0; pointer-events: none; text-shadow: 0 1px 0 #000, 0 0 4px #000; }
+      #hud-top { position: absolute; top: 16px; left: 16px; display: flex; flex-direction: column; gap: 6px; }
+      .bar { width: 220px; height: 16px; background: #2a2433; border: 2px solid #0b0a10; }
+      .bar > div { height: 100%; width: 100%; }
+      #hp-fill { background: #d8434f; }
+      .bar.small { height: 6px; }
+      #dodge-fill { background: #5fb4e8; }
+      #hp-text { font-size: 13px; }
+      #stats { position: absolute; top: 16px; right: 16px; text-align: right; font-size: 15px; line-height: 1.5; }
+      #help { position: absolute; bottom: 14px; left: 0; right: 0; text-align: center; font-size: 13px; opacity: 0.8; }
+      #message { position: absolute; top: 38%; left: 0; right: 0; text-align: center; font-size: 30px; font-weight: 700; }
+      #message small { display: block; font-size: 15px; font-weight: 400; margin-top: 8px; }
+    </style>
+  </head>
+  <body>
+    <div id="game"></div>
+    <div id="hud">
+      <div id="hud-top">
+        <div class="bar"><div id="hp-fill"></div></div>
+        <div class="bar small"><div id="dodge-fill"></div></div>
+        <div id="hp-text"></div>
+      </div>
+      <div id="stats"></div>
+      <div id="message"></div>
+      <div id="help">이동 WASD · 조준 마우스 · 공격 좌클릭 · 회피 Space</div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
