@@ -11,6 +11,9 @@ export const hud = {
   setStats(wave: number, kills: number) {
     el('stats').innerHTML = `웨이브 ${wave}<br>처치 ${kills}`;
   },
+  setFps(fps: number) {
+    el('fps').textContent = `${Math.round(fps)} FPS`;
+  },
   setMessage(title: string | null, sub = '') {
     el('message').innerHTML = title ? `${title}<small>${sub}</small>` : '';
   },

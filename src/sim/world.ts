@@ -15,6 +15,9 @@ export interface Input {
 export interface PlayerState {
   x: number;
   y: number;
+  /** Position before the latest step, so the view can draw smoothly between steps. */
+  px: number;
+  py: number;
   vx: number;
   vy: number;
   facing: number;
@@ -34,6 +37,8 @@ export interface MonsterState {
   id: number;
   x: number;
   y: number;
+  px: number;
+  py: number;
   vx: number;
   vy: number;
   kx: number;
@@ -99,6 +104,8 @@ export class World {
     this.player = {
       x: ARENA.w / 2,
       y: ARENA.h / 2,
+      px: ARENA.w / 2,
+      py: ARENA.h / 2,
       vx: 0,
       vy: 0,
       facing: Math.PI / 2,
@@ -116,6 +123,12 @@ export class World {
 
   step(dt: number, input: Input) {
     this.time += dt;
+    this.player.px = this.player.x;
+    this.player.py = this.player.y;
+    for (const m of this.monsters) {
+      m.px = m.x;
+      m.py = m.y;
+    }
     this.stepPlayer(dt, input);
     for (const m of this.monsters) this.stepMonster(dt, m);
     this.separate();
@@ -353,6 +366,8 @@ export class World {
         id: this.nextId++,
         x: pos.x,
         y: pos.y,
+        px: pos.x,
+        py: pos.y,
         vx: 0,
         vy: 0,
         kx: 0,

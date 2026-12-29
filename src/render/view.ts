@@ -58,7 +58,7 @@ export class GameView {
     private assets: Assets,
   ) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -141,7 +141,7 @@ export class GameView {
       case 'playerHit':
         this.player.flash();
         this.player.once('Hit_A', { duration: 0.3 });
-        this.shake = 0.35;
+        this.shake = 0.12;
         this.floatAt(p.x, 2.6, p.y, String(e.damage), '#ff6b6b');
         break;
       case 'playerDead':
@@ -195,9 +195,12 @@ export class GameView {
     }
   }
 
-  update(dt: number, world: World) {
+  /** `alpha` is how far (0..1) the current frame is between the previous sim step and the latest one. */
+  update(dt: number, world: World, alpha: number) {
     const p = world.player;
     const t = world.time;
+    const px = p.px + (p.x - p.px) * alpha;
+    const py = p.py + (p.y - p.py) * alpha;
 
     if (!p.dead) {
       this.player.loop(Math.hypot(p.vx, p.vy) > 0.5 ? 'Running_A' : 'Idle');
@@ -206,7 +209,7 @@ export class GameView {
     } else {
       this.player.root.visible = true;
     }
-    this.player.setPose(p.x, p.y, yawOf(p.facing));
+    this.player.setPose(px, py, yawOf(p.facing));
     this.player.update(dt);
 
     for (const m of world.monsters) {
@@ -214,7 +217,7 @@ export class GameView {
       if (!mv) continue;
       const speed = Math.hypot(m.vx, m.vy);
       mv.actor.loop(m.mode === 'chase' ? 'Running_A' : speed > 0.3 ? 'Walking_A' : 'Idle');
-      mv.actor.setPose(m.x, m.y, yawOf(m.facing));
+      mv.actor.setPose(m.px + (m.x - m.px) * alpha, m.py + (m.y - m.py) * alpha, yawOf(m.facing));
     }
     for (const [id, mv] of this.monsters) {
       mv.actor.update(dt);
@@ -247,11 +250,12 @@ export class GameView {
       return false;
     });
 
-    this.camTarget.lerp(this.tmp.set(p.x, 0, p.y), Math.min(1, dt * 6));
+    // Frame-rate independent follow: tight enough not to swim, soft enough to absorb the dodge burst.
+    this.camTarget.lerp(this.tmp.set(px, 0, py), 1 - Math.exp(-dt * 10));
     this.camera.position.copy(this.camTarget).add(CAMERA_OFFSET);
     this.camera.lookAt(this.camTarget);
     if (this.shake > 0) {
-      this.shake = Math.max(0, this.shake - dt * 2.5);
+      this.shake = Math.max(0, this.shake - dt * 0.8);
       this.camera.position.x += (Math.random() - 0.5) * this.shake;
       this.camera.position.y += (Math.random() - 0.5) * this.shake;
     }

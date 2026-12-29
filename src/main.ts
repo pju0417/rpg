@@ -30,6 +30,8 @@ async function main() {
 
   let last = performance.now();
   let acc = 0;
+  let frames = 0;
+  let fpsAt = last;
   const frame = (now: number) => {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
@@ -63,7 +65,14 @@ async function main() {
       }
     }
     hud.setDodge(world.dodgeReadyFraction());
-    view.update(dt, world);
+    view.update(dt, world, acc / STEP);
+
+    frames++;
+    if (now - fpsAt >= 500) {
+      hud.setFps((frames * 1000) / (now - fpsAt));
+      frames = 0;
+      fpsAt = now;
+    }
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
