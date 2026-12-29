@@ -14,4 +14,15 @@ export const hud = {
   setMessage(title: string | null, sub = '') {
     el('message').innerHTML = title ? `${title}<small>${sub}</small>` : '';
   },
+  /** Shows a number that floats up from a screen position and fades out. */
+  floatText(x: number, y: number, text: string, color: string) {
+    const d = document.createElement('div');
+    d.className = 'floater';
+    d.textContent = text;
+    d.style.left = `${x}px`;
+    d.style.top = `${y}px`;
+    d.style.color = color;
+    el('hud').appendChild(d);
+    setTimeout(() => d.remove(), 650);
+  },
 };

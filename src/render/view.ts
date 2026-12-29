@@ -1,0 +1,321 @@
+import * as THREE from 'three';
+import { ARENA, PLAYER, SKELETON, type ObstacleKind } from '../sim/config';
+import type { SimEvent, World } from '../sim/world';
+import { hud } from '../ui/hud';
+import { Actor } from './actor';
+import type { AssetName, Assets } from './assets';
+
+const TILE = 4;
+const CAMERA_OFFSET = new THREE.Vector3(0, 19, 15.5);
+const PROP_MODEL: Record<ObstacleKind, AssetName> = { pillar: 'pillar', barrel: 'barrel_large', crate: 'box_large' };
+const KNIGHT_HIDDEN = ['1H_Sword_Offhand', 'Badge_Shield', 'Rectangle_Shield', 'Spike_Shield', '2H_Sword'];
+
+/** Sim uses (x, y) on a flat plane; the 3D world maps that to (x, 0, z). Models face +Z. */
+const yawOf = (facing: number) => Math.PI / 2 - facing;
+
+interface MonsterView {
+  actor: Actor;
+  telegraph: THREE.Mesh;
+  windupLeft: number;
+  /** Seconds until removal once dead, otherwise -1. */
+  removeIn: number;
+}
+
+interface Fx {
+  obj: THREE.Object3D;
+  mat: THREE.Material;
+  age: number;
+  life: number;
+  grow: number;
+}
+
+export class GameView {
+  readonly renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(32, 1, 1, 200);
+  private camTarget = new THREE.Vector3(ARENA.w / 2, 0, ARENA.h / 2);
+  private sun = new THREE.DirectionalLight(0xffe2c0, 1.5);
+  private raycaster = new THREE.Raycaster();
+  private ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private props = new THREE.Group();
+  private player!: Actor;
+  private monsters = new Map<number, MonsterView>();
+  private fx: Fx[] = [];
+  private shake = 0;
+  private tmp = new THREE.Vector3();
+  private telegraphGeo = new THREE.CircleGeometry(SKELETON.strikeRange, 32).rotateX(-Math.PI / 2);
+  private slashGeo = new THREE.RingGeometry(
+    PLAYER.attackRange * 0.7,
+    PLAYER.attackRange,
+    24,
+    1,
+    -PLAYER.attackHalfArc,
+    PLAYER.attackHalfArc * 2,
+  ).rotateX(-Math.PI / 2);
+
+  constructor(
+    container: HTMLElement,
+    private assets: Assets,
+  ) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    container.appendChild(this.renderer.domElement);
+
+    this.scene.background = new THREE.Color(0x14121c);
+    this.scene.fog = new THREE.Fog(0x14121c, 38, 70);
+    this.scene.add(new THREE.HemisphereLight(0x8fa4e0, 0x2a2230, 0.55));
+
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    const sc = this.sun.shadow.camera;
+    sc.left = sc.bottom = -26;
+    sc.right = sc.top = 26;
+    sc.near = 1;
+    sc.far = 90;
+    this.sun.shadow.bias = -0.0005;
+    this.scene.add(this.sun, this.sun.target);
+
+    this.buildArena();
+    this.scene.add(this.props);
+    window.addEventListener('resize', () => this.resize());
+    this.resize();
+  }
+
+  /** Rebuilds everything that belongs to one run of the game. */
+  reset(world: World) {
+    this.player?.dispose();
+    for (const mv of this.monsters.values()) this.removeMonster(mv);
+    this.monsters.clear();
+    for (const f of this.fx) f.obj.removeFromParent();
+    this.fx = [];
+    this.props.clear();
+
+    for (const o of world.obstacles) {
+      const prop = this.staticModel(PROP_MODEL[o.kind]);
+      prop.position.set(o.x, 0, o.y);
+      prop.rotation.y = (o.x * 7 + o.y * 13) % (Math.PI * 2);
+      this.props.add(prop);
+    }
+
+    this.player = new Actor(this.assets.knight, KNIGHT_HIDDEN);
+    this.player.setPose(world.player.x, world.player.y, yawOf(world.player.facing), true);
+    this.scene.add(this.player.root);
+    this.camTarget.set(world.player.x, 0, world.player.y);
+  }
+
+  /** Converts a mouse position into the point on the floor it is over. */
+  aimPoint(clientX: number, clientY: number) {
+    const ndc = new THREE.Vector2((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hit = this.raycaster.ray.intersectPlane(this.ground, this.tmp);
+    return hit ? { x: hit.x, y: hit.z } : null;
+  }
+
+  handleEvent(e: SimEvent, world: World) {
+    const p = world.player;
+    switch (e.type) {
+      case 'attack': {
+        this.player.setPose(p.x, p.y, yawOf(p.facing), true);
+        this.player.once('1H_Melee_Attack_Slice_Horizontal', { duration: PLAYER.attackCooldown });
+        const mat = new THREE.MeshBasicMaterial({
+          color: 0xfff6d8,
+          transparent: true,
+          opacity: 0.5,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+        });
+        const slash = new THREE.Mesh(this.slashGeo, mat);
+        slash.position.set(p.x, 1.1, p.y);
+        slash.rotation.y = -p.facing;
+        this.scene.add(slash);
+        this.fx.push({ obj: slash, mat, age: -PLAYER.attackHitDelay * 0.5, life: 0.2, grow: 0.15 });
+        break;
+      }
+      case 'dodge':
+        this.player.once('Dodge_Forward', { duration: PLAYER.dodgeDuration + 0.15 });
+        break;
+      case 'playerHit':
+        this.player.flash();
+        this.player.once('Hit_A', { duration: 0.3 });
+        this.shake = 0.35;
+        this.floatAt(p.x, 2.6, p.y, String(e.damage), '#ff6b6b');
+        break;
+      case 'playerDead':
+        this.player.once('Death_A', { hold: true });
+        break;
+      case 'monsterSpawn': {
+        const m = world.monsters.find((x) => x.id === e.id)!;
+        const actor = new Actor(this.assets.skeleton_minion);
+        actor.setPose(m.x, m.y, yawOf(m.facing), true);
+        actor.once('Spawn_Ground', { duration: SKELETON.spawnTime });
+        const telegraph = new THREE.Mesh(
+          this.telegraphGeo,
+          new THREE.MeshBasicMaterial({ color: 0xff2020, transparent: true, opacity: 0.55, depthWrite: false }),
+        );
+        telegraph.visible = false;
+        this.scene.add(actor.root, telegraph);
+        this.monsters.set(m.id, { actor, telegraph, windupLeft: 0, removeIn: -1 });
+        break;
+      }
+      case 'monsterWindup': {
+        const mv = this.monsters.get(e.id);
+        if (!mv) break;
+        mv.windupLeft = SKELETON.windup;
+        mv.actor.once('Unarmed_Melee_Attack_Punch_A', { duration: SKELETON.windup + 0.3 });
+        break;
+      }
+      case 'monsterStrike': {
+        const mv = this.monsters.get(e.id);
+        if (mv) mv.windupLeft = 0;
+        break;
+      }
+      case 'monsterHit': {
+        const mv = this.monsters.get(e.id);
+        if (!mv) break;
+        mv.windupLeft = 0;
+        mv.actor.flash();
+        mv.actor.once('Hit_A', { duration: 0.3 });
+        const pos = mv.actor.root.position;
+        this.floatAt(pos.x, 2.6, pos.z, String(e.damage), '#ffffff');
+        break;
+      }
+      case 'monsterDead': {
+        const mv = this.monsters.get(e.id);
+        if (!mv) break;
+        mv.actor.once('Death_A', { hold: true });
+        mv.removeIn = 2.2;
+        break;
+      }
+      case 'wave':
+        break;
+    }
+  }
+
+  update(dt: number, world: World) {
+    const p = world.player;
+    const t = world.time;
+
+    if (!p.dead) {
+      this.player.loop(Math.hypot(p.vx, p.vy) > 0.5 ? 'Running_A' : 'Idle');
+      const blinking = t < p.invulnUntil && t >= p.dodgeUntil;
+      this.player.root.visible = !blinking || Math.floor(t * 16) % 2 === 0;
+    } else {
+      this.player.root.visible = true;
+    }
+    this.player.setPose(p.x, p.y, yawOf(p.facing));
+    this.player.update(dt);
+
+    for (const m of world.monsters) {
+      const mv = this.monsters.get(m.id);
+      if (!mv) continue;
+      const speed = Math.hypot(m.vx, m.vy);
+      mv.actor.loop(m.mode === 'chase' ? 'Running_A' : speed > 0.3 ? 'Walking_A' : 'Idle');
+      mv.actor.setPose(m.x, m.y, yawOf(m.facing));
+    }
+    for (const [id, mv] of this.monsters) {
+      mv.actor.update(dt);
+      mv.telegraph.visible = mv.windupLeft > 0;
+      if (mv.windupLeft > 0) {
+        mv.windupLeft -= dt;
+        const k = 1 - Math.max(0, mv.windupLeft) / SKELETON.windup;
+        mv.telegraph.scale.setScalar(0.3 + 0.7 * k);
+        mv.telegraph.position.set(mv.actor.root.position.x, 0.08, mv.actor.root.position.z);
+      }
+      if (mv.removeIn >= 0) {
+        mv.removeIn -= dt;
+        if (mv.removeIn < 0.6) mv.actor.root.position.y -= dt * 2.5;
+        if (mv.removeIn < 0) {
+          this.removeMonster(mv);
+          this.monsters.delete(id);
+        }
+      }
+    }
+
+    this.fx = this.fx.filter((f) => {
+      f.age += dt;
+      const k = Math.max(0, f.age) / f.life;
+      f.obj.visible = f.age >= 0;
+      f.obj.scale.setScalar(1 + f.grow * k);
+      f.mat.opacity = 0.5 * (1 - k);
+      if (k < 1) return true;
+      f.obj.removeFromParent();
+      f.mat.dispose();
+      return false;
+    });
+
+    this.camTarget.lerp(this.tmp.set(p.x, 0, p.y), Math.min(1, dt * 6));
+    this.camera.position.copy(this.camTarget).add(CAMERA_OFFSET);
+    this.camera.lookAt(this.camTarget);
+    if (this.shake > 0) {
+      this.shake = Math.max(0, this.shake - dt * 2.5);
+      this.camera.position.x += (Math.random() - 0.5) * this.shake;
+      this.camera.position.y += (Math.random() - 0.5) * this.shake;
+    }
+    this.sun.target.position.copy(this.camTarget);
+    this.sun.position.copy(this.camTarget).add(this.tmp.set(-14, 30, 10));
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private removeMonster(mv: MonsterView) {
+    mv.actor.dispose();
+    mv.telegraph.removeFromParent();
+    (mv.telegraph.material as THREE.Material).dispose();
+  }
+
+  private floatAt(x: number, y: number, z: number, text: string, color: string) {
+    const v = this.tmp.set(x, y, z).project(this.camera);
+    hud.floatText(((v.x + 1) / 2) * window.innerWidth, ((1 - v.y) / 2) * window.innerHeight, text, color);
+  }
+
+  private staticModel(name: AssetName) {
+    const obj = this.assets[name].scene.clone(true);
+    obj.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh) mesh.castShadow = mesh.receiveShadow = true;
+    });
+    return obj;
+  }
+
+  private buildArena() {
+    const cols = ARENA.w / TILE;
+    const rows = ARENA.h / TILE;
+    const add = (name: AssetName, x: number, y: number, z: number, yaw = 0) => {
+      const o = this.staticModel(name);
+      o.position.set(x, y, z);
+      o.rotation.y = yaw;
+      this.scene.add(o);
+      return o;
+    };
+
+    for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) add('floor_tile_large', i * TILE + 2, 0, j * TILE + 2);
+
+    for (let i = 0; i < cols; i++) {
+      add('wall', i * TILE + 2, 0, -0.5);
+      // The wall nearest the camera is kept low so that it never hides the action.
+      add('wall', i * TILE + 2, 0, ARENA.h + 0.5).scale.y = 0.2;
+      if (i % 3 === 1) {
+        add('torch_mounted', i * TILE + 2, 2.4, 0);
+        const light = new THREE.PointLight(0xff9a3c, 30, 24, 1.6);
+        light.position.set(i * TILE + 2, 3.2, 1.4);
+        this.scene.add(light);
+      }
+    }
+    for (let j = 0; j < rows; j++) {
+      add('wall', -0.5, 0, j * TILE + 2, Math.PI / 2);
+      add('wall', ARENA.w + 0.5, 0, j * TILE + 2, Math.PI / 2);
+    }
+    add('pillar', -0.5, 0, -0.5);
+    add('pillar', ARENA.w + 0.5, 0, -0.5);
+  }
+
+  private resize() {
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.camera.aspect = window.innerWidth / window.innerHeight;
+    this.camera.updateProjectionMatrix();
+  }
+}
