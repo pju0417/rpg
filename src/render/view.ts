@@ -10,6 +10,8 @@ const CAMERA_OFFSET = new THREE.Vector3(0, 19, 15.5);
 const PROP_MODEL: Record<ObstacleKind, AssetName> = { pillar: 'pillar', barrel: 'barrel_large', crate: 'box_large' };
 const KNIGHT_HIDDEN = ['1H_Sword_Offhand', 'Badge_Shield', 'Rectangle_Shield', 'Spike_Shield', '2H_Sword'];
 
+export type Quality = 'high' | 'medium' | 'low';
+
 /** Sim uses (x, y) on a flat plane; the 3D world maps that to (x, 0, z). Models face +Z. */
 const yawOf = (facing: number) => Math.PI / 2 - facing;
 
@@ -35,6 +37,10 @@ export class GameView {
   private camera = new THREE.PerspectiveCamera(32, 1, 1, 200);
   private camTarget = new THREE.Vector3(ARENA.w / 2, 0, ARENA.h / 2);
   private sun = new THREE.DirectionalLight(0xffe2c0, 1.5);
+  private sky = new THREE.HemisphereLight(0x8fa4e0, 0x2a2230, 0.55);
+  private torches: THREE.PointLight[] = [];
+  /** Name of the graphics chip the browser is drawing with, when the browser reveals it. */
+  readonly gpuName: string;
   private raycaster = new THREE.Raycaster();
   private ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private props = new THREE.Group();
@@ -42,6 +48,7 @@ export class GameView {
   private monsters = new Map<number, MonsterView>();
   private fx: Fx[] = [];
   private shake = 0;
+  private blobShadows = false;
   private tmp = new THREE.Vector3();
   private telegraphGeo = new THREE.CircleGeometry(SKELETON.strikeRange, 32).rotateX(-Math.PI / 2);
   private slashGeo = new THREE.RingGeometry(
@@ -56,9 +63,13 @@ export class GameView {
   constructor(
     container: HTMLElement,
     private assets: Assets,
+    quality: Quality,
   ) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    // Laptops with two graphics chips should use the fast one.
+    this.renderer = new THREE.WebGLRenderer({ antialias: GameView.antialias(quality), powerPreference: 'high-performance' });
+    const gl = this.renderer.getContext();
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    this.gpuName = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '';
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -66,10 +77,9 @@ export class GameView {
 
     this.scene.background = new THREE.Color(0x14121c);
     this.scene.fog = new THREE.Fog(0x14121c, 38, 70);
-    this.scene.add(new THREE.HemisphereLight(0x8fa4e0, 0x2a2230, 0.55));
+    this.scene.add(this.sky);
 
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
     const sc = this.sun.shadow.camera;
     sc.left = sc.bottom = -26;
     sc.right = sc.top = 26;
@@ -81,7 +91,37 @@ export class GameView {
     this.buildArena();
     this.scene.add(this.props);
     window.addEventListener('resize', () => this.resize());
+    this.setQuality(quality);
+  }
+
+  /** Edge smoothing is the single most expensive setting, and it can only be chosen when the renderer is created. */
+  static antialias(q: Quality) {
+    return q === 'high';
+  }
+
+  /** True when the browser is drawing on the CPU instead of a graphics chip, which is always slow. */
+  get softwareRendering() {
+    return /swiftshader|llvmpipe|basic render|software/i.test(this.gpuName);
+  }
+
+  setQuality(q: Quality) {
+    const ratio = { high: Math.min(window.devicePixelRatio, 1.5), medium: 1, low: 0.75 }[q];
+    this.renderer.setPixelRatio(ratio);
     this.resize();
+
+    this.sun.castShadow = q !== 'low';
+    const size = q === 'high' ? 2048 : 1024;
+    if (this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
+    // Without the torch lights the scene needs more fill light to stay readable.
+    for (const t of this.torches) t.visible = q === 'high';
+    this.sky.intensity = { high: 0.55, medium: 0.75, low: 0.9 }[q];
+    this.blobShadows = q === 'low';
+    if (this.player) this.player.blob.visible = this.blobShadows;
+    for (const mv of this.monsters.values()) mv.actor.blob.visible = this.blobShadows;
   }
 
   /** Rebuilds everything that belongs to one run of the game. */
@@ -101,6 +141,7 @@ export class GameView {
     }
 
     this.player = new Actor(this.assets.knight, KNIGHT_HIDDEN);
+    this.player.blob.visible = this.blobShadows;
     this.player.setPose(world.player.x, world.player.y, yawOf(world.player.facing), true);
     this.scene.add(this.player.root);
     this.camTarget.set(world.player.x, 0, world.player.y);
@@ -150,6 +191,7 @@ export class GameView {
       case 'monsterSpawn': {
         const m = world.monsters.find((x) => x.id === e.id)!;
         const actor = new Actor(this.assets.skeleton_minion);
+        actor.blob.visible = this.blobShadows;
         actor.setPose(m.x, m.y, yawOf(m.facing), true);
         actor.once('Spawn_Ground', { duration: SKELETON.spawnTime });
         const telegraph = new THREE.Mesh(
@@ -288,33 +330,52 @@ export class GameView {
   private buildArena() {
     const cols = ARENA.w / TILE;
     const rows = ARENA.h / TILE;
-    const add = (name: AssetName, x: number, y: number, z: number, yaw = 0) => {
-      const o = this.staticModel(name);
-      o.position.set(x, y, z);
-      o.rotation.y = yaw;
-      this.scene.add(o);
-      return o;
-    };
+    const at = (x: number, y: number, z: number, yaw = 0, scaleY = 1) =>
+      new THREE.Matrix4().compose(
+        new THREE.Vector3(x, y, z),
+        new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, yaw),
+        new THREE.Vector3(1, scaleY, 1),
+      );
 
-    for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) add('floor_tile_large', i * TILE + 2, 0, j * TILE + 2);
+    const floor: THREE.Matrix4[] = [];
+    for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) floor.push(at(i * TILE + 2, 0, j * TILE + 2));
+    this.instanced('floor_tile_large', floor);
 
+    const walls: THREE.Matrix4[] = [];
     for (let i = 0; i < cols; i++) {
-      add('wall', i * TILE + 2, 0, -0.5);
+      walls.push(at(i * TILE + 2, 0, -0.5));
       // The wall nearest the camera is kept low so that it never hides the action.
-      add('wall', i * TILE + 2, 0, ARENA.h + 0.5).scale.y = 0.2;
+      walls.push(at(i * TILE + 2, 0, ARENA.h + 0.5, 0, 0.2));
       if (i % 3 === 1) {
-        add('torch_mounted', i * TILE + 2, 2.4, 0);
+        const torch = this.staticModel('torch_mounted');
+        torch.position.set(i * TILE + 2, 2.4, 0);
         const light = new THREE.PointLight(0xff9a3c, 30, 24, 1.6);
         light.position.set(i * TILE + 2, 3.2, 1.4);
-        this.scene.add(light);
+        this.torches.push(light);
+        this.scene.add(torch, light);
       }
     }
     for (let j = 0; j < rows; j++) {
-      add('wall', -0.5, 0, j * TILE + 2, Math.PI / 2);
-      add('wall', ARENA.w + 0.5, 0, j * TILE + 2, Math.PI / 2);
+      walls.push(at(-0.5, 0, j * TILE + 2, Math.PI / 2));
+      walls.push(at(ARENA.w + 0.5, 0, j * TILE + 2, Math.PI / 2));
     }
-    add('pillar', -0.5, 0, -0.5);
-    add('pillar', ARENA.w + 0.5, 0, -0.5);
+    this.instanced('wall', walls);
+    this.instanced('pillar', [at(-0.5, 0, -0.5), at(ARENA.w + 0.5, 0, -0.5)]);
+  }
+
+  /** Draws many copies of one model in a single draw call. Used for the floor and walls. */
+  private instanced(name: AssetName, transforms: THREE.Matrix4[]) {
+    const src = this.assets[name].scene;
+    src.updateMatrixWorld(true);
+    const m = new THREE.Matrix4();
+    src.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const im = new THREE.InstancedMesh(mesh.geometry, mesh.material, transforms.length);
+      transforms.forEach((t, i) => im.setMatrixAt(i, m.multiplyMatrices(t, mesh.matrixWorld)));
+      im.receiveShadow = true;
+      this.scene.add(im);
+    });
   }
 
   private resize() {

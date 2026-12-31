@@ -7,6 +7,7 @@ export class InputState {
   /** Set on key press, cleared by the game loop once consumed, so short taps are never missed. */
   dodgeQueued = false;
   restartQueued = false;
+  qualityQueued = false;
 
   constructor(target: HTMLElement) {
     window.addEventListener('keydown', (e) => {
@@ -15,6 +16,7 @@ export class InputState {
         if (!e.repeat) this.dodgeQueued = true;
       }
       if (e.code === 'KeyR') this.restartQueued = true;
+      if (e.code === 'KeyG' && !e.repeat) this.qualityQueued = true;
       this.down.add(e.code);
     });
     window.addEventListener('keyup', (e) => this.down.delete(e.code));

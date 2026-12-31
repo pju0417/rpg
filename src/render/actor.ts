@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
+const BLOB_GEO = new THREE.CircleGeometry(0.75, 20).rotateX(-Math.PI / 2);
+const BLOB_MAT = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false });
+
 /** An animated character model: one looping base animation plus one-shot actions on top. */
 export class Actor {
   readonly root: THREE.Object3D;
@@ -11,9 +14,12 @@ export class Actor {
   private oneShot: THREE.AnimationAction | null = null;
   private hold = false;
   private baseName = 'Idle';
-  private materials: THREE.MeshStandardMaterial[] = [];
+  private materials: THREE.MeshLambertMaterial[] = [];
+  private baseEmissive: THREE.Color[] = [];
   private flashUntil = 0;
   private targetYaw = 0;
+  /** Cheap stand-in for a real shadow, shown when real shadows are switched off. */
+  readonly blob = new THREE.Mesh(BLOB_GEO, BLOB_MAT);
 
   constructor(gltf: GLTF, hideNodes: string[] = []) {
     this.root = SkeletonUtils.clone(gltf.scene);
@@ -23,10 +29,13 @@ export class Actor {
       if (!mesh.isMesh) return;
       mesh.castShadow = true;
       // Own material per actor so that the hit flash does not affect other actors.
-      const mat = (mesh.material as THREE.MeshStandardMaterial).clone();
+      const mat = (mesh.material as THREE.MeshLambertMaterial).clone();
       mesh.material = mat;
       this.materials.push(mat);
+      this.baseEmissive.push(mat.emissive.clone());
     });
+    this.blob.position.y = 0.07;
+    this.root.add(this.blob);
     this.mixer = new THREE.AnimationMixer(this.root);
     for (const clip of gltf.animations) this.actions.set(clip.name, this.mixer.clipAction(clip));
     this.mixer.addEventListener('finished', (e) => {
@@ -81,7 +90,7 @@ export class Actor {
     this.root.rotation.y += d * Math.min(1, dt * 18);
     if (this.flashUntil > 0) {
       this.flashUntil -= dt;
-      if (this.flashUntil <= 0) for (const m of this.materials) m.emissive.setRGB(0, 0, 0);
+      if (this.flashUntil <= 0) this.materials.forEach((m, i) => m.emissive.copy(this.baseEmissive[i]));
     }
   }
 

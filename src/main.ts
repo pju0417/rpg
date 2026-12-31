@@ -1,11 +1,13 @@
 import { InputState } from './input';
 import { loadAssets } from './render/assets';
-import { GameView } from './render/view';
+import { GameView, type Quality } from './render/view';
 import { PLAYER } from './sim/config';
 import { World, type Input } from './sim/world';
 import { hud } from './ui/hud';
 
 const STEP = 1 / 60;
+const QUALITIES: Quality[] = ['high', 'medium', 'low'];
+const QUALITY_LABEL: Record<Quality, string> = { high: '높음', medium: '중간', low: '낮음' };
 
 async function main() {
   const container = document.getElementById('game')!;
@@ -13,7 +15,22 @@ async function main() {
   const assets = await loadAssets();
   hud.setMessage(null);
 
-  const view = new GameView(container, assets);
+  const saved = localStorage.getItem('quality') as Quality | null;
+  let quality: Quality = saved && QUALITIES.includes(saved) ? saved : 'high';
+  /** Auto-lowering stops once the player picks a quality by hand. */
+  let autoQuality = localStorage.getItem('qualityManual') !== '1';
+  const view = new GameView(container, assets, quality);
+  const setQuality = (q: Quality) => {
+    localStorage.setItem('quality', q);
+    // Edge smoothing cannot be switched on a live renderer, so crossing that boundary reloads the page.
+    if (GameView.antialias(q) !== GameView.antialias(quality)) return location.reload();
+    quality = q;
+    view.setQuality(q);
+  };
+  const gpuWarning = view.softwareRendering
+    ? '⚠ 브라우저가 그래픽 카드를 쓰지 않고 있어 느립니다 (하드웨어 가속 확인 필요)'
+    : '';
+  if (import.meta.env.DEV) console.info('GPU:', view.gpuName || '(알 수 없음)');
   const keys = new InputState(container);
   const input: Input = { moveX: 0, moveY: 0, aimX: 0, aimY: 0, attack: false, dodge: false };
   let world!: World;
@@ -32,6 +49,7 @@ async function main() {
   let acc = 0;
   let frames = 0;
   let fpsAt = last;
+  let slowChecks = 0;
   const frame = (now: number) => {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
@@ -67,11 +85,25 @@ async function main() {
     hud.setDodge(world.dodgeReadyFraction());
     view.update(dt, world, acc / STEP);
 
+    if (keys.qualityQueued) {
+      keys.qualityQueued = false;
+      autoQuality = false;
+      localStorage.setItem('qualityManual', '1');
+      setQuality(QUALITIES[(QUALITIES.indexOf(quality) + 1) % QUALITIES.length]);
+    }
+
     frames++;
-    if (now - fpsAt >= 500) {
-      hud.setFps((frames * 1000) / (now - fpsAt));
+    if (now - fpsAt >= 1000) {
+      const fps = (frames * 1000) / (now - fpsAt);
       frames = 0;
       fpsAt = now;
+      // Two slow seconds in a row drop the quality one level; it never goes back up on its own.
+      slowChecks = fps < 40 ? slowChecks + 1 : 0;
+      if (autoQuality && slowChecks >= 2 && quality !== 'low') {
+        slowChecks = 0;
+        setQuality(QUALITIES[QUALITIES.indexOf(quality) + 1]);
+      }
+      hud.setFps(fps, QUALITY_LABEL[quality], gpuWarning);
     }
     requestAnimationFrame(frame);
   };
