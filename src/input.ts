@@ -1,3 +1,7 @@
+import type { SkillId } from './sim/config';
+
+const SKILL_KEYS: Record<string, SkillId> = { KeyQ: 'bash', KeyW: 'spin', KeyE: 'charge', KeyR: 'shout' };
+
 /** Raw keyboard and mouse state. The game loop turns this into a sim Input each frame. */
 export class InputState {
   mouseX = 0;
@@ -10,6 +14,7 @@ export class InputState {
   moveClicked = false;
   attackClicked = false;
   dodgeQueued = false;
+  skillQueued: SkillId | null = null;
   restartQueued = false;
   qualityQueued = false;
 
@@ -20,7 +25,8 @@ export class InputState {
         e.preventDefault();
         this.dodgeQueued = true;
       }
-      if (e.code === 'KeyR') this.restartQueued = true;
+      if (e.code in SKILL_KEYS) this.skillQueued = SKILL_KEYS[e.code];
+      if (e.code === 'Enter') this.restartQueued = true;
       if (e.code === 'KeyG') this.qualityQueued = true;
     });
     window.addEventListener('blur', () => {

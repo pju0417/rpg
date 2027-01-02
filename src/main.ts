@@ -32,7 +32,7 @@ async function main() {
     : '';
   if (import.meta.env.DEV) console.info('GPU:', view.gpuName || '(알 수 없음)');
   const keys = new InputState(container);
-  const input: Input = { aimX: 0, aimY: 0, moveTo: false, attack: false, dodge: false };
+  const input: Input = { aimX: 0, aimY: 0, moveTo: false, attack: false, dodge: false, skill: null };
   let world!: World;
 
   const start = () => {
@@ -72,7 +72,9 @@ async function main() {
     acc += dt;
     while (acc >= STEP) {
       input.dodge = keys.dodgeQueued;
+      input.skill = keys.skillQueued;
       keys.dodgeQueued = false;
+      keys.skillQueued = null;
       world.step(STEP, input);
       input.moveTo = keys.move;
       input.attack = keys.attack;
@@ -84,10 +86,11 @@ async function main() {
       if (e.type === 'playerHit' || e.type === 'wave') hud.setHp(world.player.hp, PLAYER.maxHp);
       if (e.type === 'wave' || e.type === 'monsterDead') hud.setStats(world.wave, world.kills);
       if (e.type === 'playerDead') {
-        hud.setMessage('쓰러졌습니다', `웨이브 ${world.wave} · 처치 ${world.kills} — R 키로 다시 시작`);
+        hud.setMessage('쓰러졌습니다', `웨이브 ${world.wave} · 처치 ${world.kills} — Enter 키로 다시 시작`);
       }
     }
     hud.setDodge(world.dodgeReadyFraction());
+    hud.setSkills(world);
     view.update(dt, world, acc / STEP);
 
     if (keys.qualityQueued) {

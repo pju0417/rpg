@@ -1,5 +1,5 @@
 // Game rules only: no rendering or browser APIs here, so this can later run on the server unchanged.
-import { ARENA, OBSTACLE_RADIUS, PLAYER, SKELETON, type ObstacleKind } from './config';
+import { ARENA, OBSTACLE_RADIUS, PLAYER, SKELETON, SKILLS, type ObstacleKind, type SkillId } from './config';
 
 export interface Input {
   /** World point under the cursor. Attacks and dodges go toward it. */
@@ -10,6 +10,8 @@ export interface Input {
   attack: boolean;
   /** True only on the step the dodge key was pressed. */
   dodge: boolean;
+  /** Skill whose key was pressed on this step, if any. */
+  skill: SkillId | null;
 }
 
 export interface PlayerState {
@@ -34,6 +36,13 @@ export interface PlayerState {
   attackLockUntil: number;
   attackHitAt: number;
   invulnUntil: number;
+  skillReadyAt: Record<SkillId, number>;
+  /** A skill that has been started and lands its hit at `at`. */
+  pendingSkill: { id: SkillId; at: number } | null;
+  chargeUntil: number;
+  /** Monsters already hit by the current charge, so each is hit once. */
+  chargeHit: number[];
+  guardUntil: number;
 }
 
 export type MonsterMode = 'spawn' | 'idle' | 'chase' | 'windup' | 'recover' | 'stunned';
@@ -65,6 +74,8 @@ export interface Obstacle {
 export type SimEvent =
   | { type: 'attack' }
   | { type: 'dodge' }
+  | { type: 'skill'; id: SkillId }
+  | { type: 'monsterStun'; id: number; duration: number }
   | { type: 'monsterSpawn'; id: number }
   | { type: 'monsterWindup'; id: number }
   | { type: 'monsterStrike'; id: number }
@@ -126,6 +137,11 @@ export class World {
       attackLockUntil: 0,
       attackHitAt: -1,
       invulnUntil: 0,
+      skillReadyAt: { bash: 0, spin: 0, charge: 0, shout: 0 },
+      pendingSkill: null,
+      chargeUntil: 0,
+      chargeHit: [],
+      guardUntil: 0,
     };
     this.placeObstacles();
   }
@@ -153,6 +169,10 @@ export class World {
     const e = this.events;
     this.events = [];
     return e;
+  }
+
+  skillCooldownLeft(id: SkillId) {
+    return Math.max(0, this.player.skillReadyAt[id] - this.time);
   }
 
   dodgeReadyFraction() {
@@ -186,7 +206,7 @@ export class World {
     }
     const moving = p.hasTarget;
 
-    if (inp.dodge && t >= p.dodgeReadyAt) {
+    if (inp.dodge && t >= p.dodgeReadyAt && t >= p.chargeUntil) {
       const ax = inp.aimX - p.x;
       const ay = inp.aimY - p.y;
       const a = ax !== 0 || ay !== 0 ? Math.atan2(ay, ax) : p.facing;
@@ -199,10 +219,16 @@ export class World {
       p.facing = a;
       p.attackHitAt = -1;
       p.attackLockUntil = 0;
+      p.pendingSkill = null;
       this.events.push({ type: 'dodge' });
     }
 
-    if (t >= p.dodgeUntil) {
+    const busy = t < p.dodgeUntil || t < p.chargeUntil;
+    if (inp.skill && !busy && t >= p.skillReadyAt[inp.skill]) this.startSkill(inp.skill, inp);
+
+    if (t < p.chargeUntil) {
+      this.chargeHits();
+    } else if (t >= p.dodgeUntil) {
       if (inp.attack && t >= p.attackReadyAt) {
         const ax = inp.aimX - p.x;
         const ay = inp.aimY - p.y;
@@ -224,13 +250,18 @@ export class World {
       p.attackHitAt = -1;
       this.resolveAttack();
     }
+    if (p.pendingSkill && t >= p.pendingSkill.at) {
+      const id = p.pendingSkill.id;
+      p.pendingSkill = null;
+      this.resolveSkill(id);
+    }
 
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     this.collideStatic(p, PLAYER.radius);
 
     // Give up on a spot that cannot be reached (inside or straight behind an obstacle).
-    if (p.hasTarget && t >= p.dodgeUntil) {
+    if (p.hasTarget && t >= p.dodgeUntil && t >= p.chargeUntil) {
       const moved = Math.hypot(p.x - p.px, p.y - p.py);
       p.stuckFor = moved < Math.hypot(p.vx, p.vy) * dt * 0.3 ? p.stuckFor + dt : 0;
       if (p.stuckFor > 0.35) {
@@ -266,26 +297,93 @@ export class World {
 
   private resolveAttack() {
     const p = this.player;
-    for (const m of this.monsters) {
-      if (m.hp <= 0 || m.mode === 'spawn') continue;
-      const dist = Math.hypot(m.x - p.x, m.y - p.y);
-      if (dist > PLAYER.attackRange + SKELETON.radius) continue;
-      const diff = angleDiff(Math.atan2(m.y - p.y, m.x - p.x), p.facing);
-      if (dist > 1 && Math.abs(diff) > PLAYER.attackHalfArc) continue;
+    for (const m of this.monstersInCone(PLAYER.attackRange, PLAYER.attackHalfArc)) {
+      this.hitMonster(m, PLAYER.attackDamage, SKELETON.knockback, SKELETON.stun, p.x, p.y);
+    }
+  }
 
-      m.hp -= PLAYER.attackDamage;
-      m.aggro = true;
-      const a = Math.atan2(m.y - p.y, m.x - p.x);
-      m.kx = Math.cos(a) * SKELETON.knockback;
-      m.ky = Math.sin(a) * SKELETON.knockback;
-      m.vx = m.vy = 0;
-      m.mode = 'stunned';
-      m.modeUntil = this.time + SKELETON.stun;
-      this.events.push({ type: 'monsterHit', id: m.id, damage: PLAYER.attackDamage });
-      if (m.hp <= 0) {
-        this.kills++;
-        this.events.push({ type: 'monsterDead', id: m.id });
-      }
+  private startSkill(id: SkillId, inp: Input) {
+    const p = this.player;
+    const t = this.time;
+    const ax = inp.aimX - p.x;
+    const ay = inp.aimY - p.y;
+    if (ax !== 0 || ay !== 0) p.facing = Math.atan2(ay, ax);
+    p.skillReadyAt[id] = t + SKILLS[id].cooldown;
+    p.attackHitAt = -1;
+    p.pendingSkill = null;
+
+    if (id === 'charge') {
+      const c = SKILLS.charge;
+      p.chargeUntil = t + c.duration;
+      p.chargeHit = [];
+      p.hasTarget = false;
+      p.vx = Math.cos(p.facing) * c.speed;
+      p.vy = Math.sin(p.facing) * c.speed;
+      p.attackReadyAt = Math.max(p.attackReadyAt, p.chargeUntil);
+    } else {
+      const k = SKILLS[id];
+      p.pendingSkill = { id, at: t + k.hitDelay };
+      // The lock slows movement and holds back basic attacks while the skill plays out.
+      p.attackLockUntil = t + k.lock;
+      p.attackReadyAt = Math.max(p.attackReadyAt, t + k.lock);
+      if (id === 'shout') p.guardUntil = t + SKILLS.shout.guardDuration;
+    }
+    this.events.push({ type: 'skill', id });
+  }
+
+  private resolveSkill(id: SkillId) {
+    const p = this.player;
+    if (id === 'bash') {
+      const k = SKILLS.bash;
+      for (const m of this.monstersInCone(k.range, k.halfArc)) this.hitMonster(m, k.damage, k.knockback, k.stun, p.x, p.y);
+    } else if (id === 'spin') {
+      const k = SKILLS.spin;
+      for (const m of this.monstersInCone(k.radius, Math.PI)) this.hitMonster(m, k.damage, k.knockback, SKELETON.stun, p.x, p.y);
+    } else if (id === 'shout') {
+      const k = SKILLS.shout;
+      for (const m of this.monstersInCone(k.radius, Math.PI)) this.hitMonster(m, 0, 0, k.stun, p.x, p.y);
+    }
+  }
+
+  private chargeHits() {
+    const p = this.player;
+    const k = SKILLS.charge;
+    for (const m of this.monstersInCone(k.hitRadius, Math.PI)) {
+      if (p.chargeHit.includes(m.id)) continue;
+      p.chargeHit.push(m.id);
+      this.hitMonster(m, k.damage, k.knockback, SKELETON.stun, p.x, p.y);
+    }
+  }
+
+  /** Monsters that can be hit within `range` of the player and within `halfArc` of where the player faces. */
+  private monstersInCone(range: number, halfArc: number) {
+    const p = this.player;
+    return this.monsters.filter((m) => {
+      if (m.hp <= 0 || m.mode === 'spawn') return false;
+      const dist = Math.hypot(m.x - p.x, m.y - p.y);
+      if (dist > range + SKELETON.radius) return false;
+      const diff = angleDiff(Math.atan2(m.y - p.y, m.x - p.x), p.facing);
+      return dist <= 1 || Math.abs(diff) <= halfArc;
+    });
+  }
+
+  /** Applies a hit: damage, a push away from (fromX, fromY) and a stun. Damage 0 only stuns. */
+  private hitMonster(m: MonsterState, damage: number, knockback: number, stun: number, fromX: number, fromY: number) {
+    m.hp -= damage;
+    m.aggro = true;
+    const a = Math.atan2(m.y - fromY, m.x - fromX);
+    m.kx = Math.cos(a) * knockback;
+    m.ky = Math.sin(a) * knockback;
+    m.vx = m.vy = 0;
+    // A weaker hit never shortens a longer stun that is already running.
+    const until = this.time + stun;
+    m.modeUntil = m.mode === 'stunned' ? Math.max(m.modeUntil, until) : until;
+    m.mode = 'stunned';
+    if (damage > 0) this.events.push({ type: 'monsterHit', id: m.id, damage });
+    if (stun > SKELETON.stun) this.events.push({ type: 'monsterStun', id: m.id, duration: stun });
+    if (m.hp <= 0) {
+      this.kills++;
+      this.events.push({ type: 'monsterDead', id: m.id });
     }
   }
 
@@ -354,6 +452,7 @@ export class World {
   private damagePlayer(amount: number) {
     const p = this.player;
     if (p.dead || this.time < p.invulnUntil) return;
+    if (this.time < p.guardUntil) amount = Math.ceil(amount * SKILLS.shout.damageFactor);
     p.hp = Math.max(0, p.hp - amount);
     p.invulnUntil = this.time + PLAYER.hurtInvuln;
     this.events.push({ type: 'playerHit', damage: amount });

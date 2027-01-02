@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ARENA, PLAYER, SKELETON, type ObstacleKind } from '../sim/config';
+import { ARENA, PLAYER, SKELETON, SKILLS, type ObstacleKind } from '../sim/config';
 import type { SimEvent, World } from '../sim/world';
 import { hud } from '../ui/hud';
 import { Actor } from './actor';
@@ -19,6 +19,9 @@ interface MonsterView {
   actor: Actor;
   telegraph: THREE.Mesh;
   windupLeft: number;
+  /** Spinning ring over the head while stunned by a skill. */
+  stunMark: THREE.Mesh;
+  stunLeft: number;
   /** Seconds until removal once dead, otherwise -1. */
   removeIn: number;
 }
@@ -30,6 +33,8 @@ interface Fx {
   life: number;
   grow: number;
   opacity: number;
+  /** Scale at the start of the effect. */
+  base: number;
 }
 
 export class GameView {
@@ -51,6 +56,13 @@ export class GameView {
   private shake = 0;
   private blobShadows = false;
   private tmp = new THREE.Vector3();
+  private stunGeo = new THREE.TorusGeometry(0.45, 0.07, 6, 5).rotateX(Math.PI / 2);
+  private stunMat = new THREE.MeshBasicMaterial({ color: 0xffe066 });
+  private discGeo = new THREE.RingGeometry(0.82, 1, 48).rotateX(-Math.PI / 2);
+  private guardAura = new THREE.Mesh(
+    new THREE.RingGeometry(0.85, 1.05, 32).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x6fc3ff, transparent: true, opacity: 0.8, depthWrite: false }),
+  );
   private markerGeo = new THREE.RingGeometry(0.35, 0.55, 24).rotateX(-Math.PI / 2);
   private telegraphGeo = new THREE.CircleGeometry(SKELETON.strikeRange, 32).rotateX(-Math.PI / 2);
   private slashGeo = new THREE.RingGeometry(
@@ -91,7 +103,8 @@ export class GameView {
     this.scene.add(this.sun, this.sun.target);
 
     this.buildArena();
-    this.scene.add(this.props);
+    this.scene.add(this.props, this.guardAura);
+    this.guardAura.visible = false;
     window.addEventListener('resize', () => this.resize());
     this.setQuality(quality);
   }
@@ -163,30 +176,60 @@ export class GameView {
     const ring = new THREE.Mesh(this.markerGeo, mat);
     ring.position.set(x, 0.09, y);
     this.scene.add(ring);
-    this.fx.push({ obj: ring, mat, age: 0, life: 0.45, grow: -0.6, opacity: 0.9 });
+    this.fx.push({ obj: ring, mat, age: 0, life: 0.45, grow: -0.6, opacity: 0.9, base: 1 });
+  }
+
+  /** Flat ring on the floor that grows from `from` to `to` world units in radius while fading. */
+  private ringFx(x: number, y: number, from: number, to: number, color: number, life: number, delay = 0) {
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, depthWrite: false });
+    const ring = new THREE.Mesh(this.discGeo, mat);
+    ring.position.set(x, 0.1, y);
+    ring.visible = false;
+    this.scene.add(ring);
+    this.fx.push({ obj: ring, mat, age: -delay, life, grow: to / from - 1, opacity: 0.8, base: from });
+  }
+
+  private arcFx(x: number, y: number, facing: number, color: number, delay: number) {
+    const mat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    const arc = new THREE.Mesh(this.slashGeo, mat);
+    arc.position.set(x, 1.1, y);
+    arc.rotation.y = -facing;
+    arc.visible = false;
+    this.scene.add(arc);
+    this.fx.push({ obj: arc, mat, age: -delay, life: 0.2, grow: 0.15, opacity: 0.5, base: 1 });
   }
 
   handleEvent(e: SimEvent, world: World) {
     const p = world.player;
     switch (e.type) {
-      case 'attack': {
+      case 'attack':
         this.player.setPose(p.x, p.y, yawOf(p.facing), true);
         this.player.once('1H_Melee_Attack_Slice_Horizontal', { duration: PLAYER.attackCooldown });
-        const mat = new THREE.MeshBasicMaterial({
-          color: 0xfff6d8,
-          transparent: true,
-          opacity: 0.5,
-          depthWrite: false,
-          side: THREE.DoubleSide,
-          blending: THREE.AdditiveBlending,
-        });
-        const slash = new THREE.Mesh(this.slashGeo, mat);
-        slash.position.set(p.x, 1.1, p.y);
-        slash.rotation.y = -p.facing;
-        this.scene.add(slash);
-        this.fx.push({ obj: slash, mat, age: -PLAYER.attackHitDelay * 0.5, life: 0.2, grow: 0.15, opacity: 0.5 });
+        this.arcFx(p.x, p.y, p.facing, 0xfff6d8, PLAYER.attackHitDelay * 0.5);
         break;
-      }
+      case 'skill':
+        this.player.setPose(p.x, p.y, yawOf(p.facing), true);
+        if (e.id === 'bash') {
+          this.player.once('Block_Attack', { duration: SKILLS.bash.lock + 0.1 });
+          this.arcFx(p.x, p.y, p.facing, 0xffb040, SKILLS.bash.hitDelay * 0.5);
+        } else if (e.id === 'spin') {
+          this.player.once('2H_Melee_Attack_Spin', { duration: SKILLS.spin.lock + 0.15 });
+          this.ringFx(p.x, p.y, 1, SKILLS.spin.radius, 0xfff6d8, 0.25, SKILLS.spin.hitDelay * 0.5);
+        } else if (e.id === 'charge') {
+          this.player.once('1H_Melee_Attack_Stab', { duration: SKILLS.charge.duration + 0.15 });
+          this.ringFx(p.x, p.y, 0.6, 2, 0xffffff, 0.3);
+        } else {
+          this.player.once('Cheer', { duration: 0.9 });
+          this.ringFx(p.x, p.y, 1, SKILLS.shout.radius, 0xffe066, 0.45, SKILLS.shout.hitDelay * 0.5);
+        }
+        break;
       case 'dodge':
         this.player.once('Dodge_Forward', { duration: PLAYER.dodgeDuration + 0.15 });
         break;
@@ -211,7 +254,11 @@ export class GameView {
         );
         telegraph.visible = false;
         this.scene.add(actor.root, telegraph);
-        this.monsters.set(m.id, { actor, telegraph, windupLeft: 0, removeIn: -1 });
+        const stunMark = new THREE.Mesh(this.stunGeo, this.stunMat);
+        stunMark.position.y = 2.9;
+        stunMark.visible = false;
+        actor.root.add(stunMark);
+        this.monsters.set(m.id, { actor, telegraph, windupLeft: 0, stunMark, stunLeft: 0, removeIn: -1 });
         break;
       }
       case 'monsterWindup': {
@@ -236,9 +283,15 @@ export class GameView {
         this.floatAt(pos.x, 2.6, pos.z, String(e.damage), '#ffffff');
         break;
       }
+      case 'monsterStun': {
+        const mv = this.monsters.get(e.id);
+        if (mv) mv.stunLeft = e.duration;
+        break;
+      }
       case 'monsterDead': {
         const mv = this.monsters.get(e.id);
         if (!mv) break;
+        mv.stunLeft = 0;
         mv.actor.once('Death_A', { hold: true });
         mv.removeIn = 2.2;
         break;
@@ -264,6 +317,9 @@ export class GameView {
     }
     this.player.setPose(px, py, yawOf(p.facing));
     this.player.update(dt);
+    this.guardAura.visible = !p.dead && t < p.guardUntil;
+    this.guardAura.position.set(px, 0.1, py);
+    this.guardAura.scale.setScalar(1.1 + Math.sin(t * 8) * 0.06);
 
     for (const m of world.monsters) {
       const mv = this.monsters.get(m.id);
@@ -274,6 +330,9 @@ export class GameView {
     }
     for (const [id, mv] of this.monsters) {
       mv.actor.update(dt);
+      mv.stunLeft = Math.max(0, mv.stunLeft - dt);
+      mv.stunMark.visible = mv.stunLeft > 0;
+      mv.stunMark.rotation.y += dt * 6;
       mv.telegraph.visible = mv.windupLeft > 0;
       if (mv.windupLeft > 0) {
         mv.windupLeft -= dt;
@@ -295,7 +354,7 @@ export class GameView {
       f.age += dt;
       const k = Math.max(0, f.age) / f.life;
       f.obj.visible = f.age >= 0;
-      f.obj.scale.setScalar(1 + f.grow * k);
+      f.obj.scale.setScalar(f.base * (1 + f.grow * k));
       f.mat.opacity = f.opacity * (1 - k);
       if (k < 1) return true;
       f.obj.removeFromParent();

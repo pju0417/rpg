@@ -18,6 +18,20 @@ export const PLAYER = {
   hurtInvuln: 0.4,
 };
 
+/** Knight skills. Times in seconds, distances in world units. */
+export const SKILLS = {
+  /** Shield bash: hits a short cone toward the cursor and stuns. */
+  bash: { cooldown: 6, damage: 15, range: 2.4, halfArc: Math.PI * 0.3, stun: 1.5, knockback: 4, hitDelay: 0.15, lock: 0.4 },
+  /** Spin slash: hits everything around the player and pushes it away. */
+  spin: { cooldown: 8, damage: 30, radius: 3.2, knockback: 14, hitDelay: 0.2, lock: 0.5 },
+  /** Charge: rushes toward the cursor, hitting whatever is in the way. No invulnerability. */
+  charge: { cooldown: 10, damage: 20, speed: 20, duration: 0.4, hitRadius: 1.3, knockback: 12 },
+  /** War cry: stuns everything in a wide area and halves damage taken for a while. */
+  shout: { cooldown: 30, radius: 9, stun: 2, guardDuration: 5, damageFactor: 0.5, hitDelay: 0.25, lock: 0.6 },
+};
+export type SkillId = keyof typeof SKILLS;
+export const SKILL_IDS = Object.keys(SKILLS) as SkillId[];
+
 export const SKELETON = {
   radius: 0.6,
   baseHp: 40,
