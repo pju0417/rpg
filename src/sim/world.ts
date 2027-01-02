@@ -2,11 +2,11 @@
 import { ARENA, OBSTACLE_RADIUS, PLAYER, SKELETON, type ObstacleKind } from './config';
 
 export interface Input {
-  moveX: number;
-  moveY: number;
-  /** World point the player is aiming at. */
+  /** World point under the cursor. Attacks and dodges go toward it. */
   aimX: number;
   aimY: number;
+  /** True while the move button is held: the player walks to the aim point. */
+  moveTo: boolean;
   attack: boolean;
   /** True only on the step the dodge key was pressed. */
   dodge: boolean;
@@ -20,6 +20,11 @@ export interface PlayerState {
   py: number;
   vx: number;
   vy: number;
+  /** Where the player was told to walk, while `hasTarget` is true. */
+  tx: number;
+  ty: number;
+  hasTarget: boolean;
+  stuckFor: number;
   facing: number;
   hp: number;
   dead: boolean;
@@ -108,6 +113,10 @@ export class World {
       py: ARENA.h / 2,
       vx: 0,
       vy: 0,
+      tx: 0,
+      ty: 0,
+      hasTarget: false,
+      stuckFor: 0,
       facing: Math.PI / 2,
       hp: PLAYER.maxHp,
       dead: false,
@@ -154,17 +163,34 @@ export class World {
     const p = this.player;
     if (p.dead) return;
     const t = this.time;
-    let mx = inp.moveX;
-    let my = inp.moveY;
-    const len = Math.hypot(mx, my);
-    const moving = len > 1e-6;
-    if (moving) {
-      mx /= len;
-      my /= len;
+
+    if (inp.moveTo) {
+      p.tx = Math.min(ARENA.w - PLAYER.radius, Math.max(PLAYER.radius, inp.aimX));
+      p.ty = Math.min(ARENA.h - PLAYER.radius, Math.max(PLAYER.radius, inp.aimY));
+      p.hasTarget = true;
+      p.stuckFor = 0;
     }
+    let mx = 0;
+    let my = 0;
+    let remaining = 0;
+    if (p.hasTarget) {
+      remaining = Math.hypot(p.tx - p.x, p.ty - p.y);
+      if (remaining < 0.1) p.hasTarget = false;
+      else {
+        mx = (p.tx - p.x) / remaining;
+        my = (p.ty - p.y) / remaining;
+        const a = this.steerAround(p, mx, my, remaining);
+        mx = Math.cos(a);
+        my = Math.sin(a);
+      }
+    }
+    const moving = p.hasTarget;
 
     if (inp.dodge && t >= p.dodgeReadyAt) {
-      const a = moving ? Math.atan2(my, mx) : p.facing;
+      const ax = inp.aimX - p.x;
+      const ay = inp.aimY - p.y;
+      const a = ax !== 0 || ay !== 0 ? Math.atan2(ay, ax) : p.facing;
+      p.hasTarget = false;
       p.dodgeUntil = t + PLAYER.dodgeDuration;
       p.dodgeReadyAt = t + PLAYER.dodgeCooldown;
       p.invulnUntil = Math.max(p.invulnUntil, p.dodgeUntil);
@@ -187,7 +213,8 @@ export class World {
         this.events.push({ type: 'attack' });
       }
       const attacking = t < p.attackLockUntil;
-      const s = PLAYER.speed * (attacking ? PLAYER.attackMoveFactor : 1);
+      // Never overshoot the spot the player was sent to.
+      const s = moving ? Math.min(PLAYER.speed * (attacking ? PLAYER.attackMoveFactor : 1), remaining / dt) : 0;
       p.vx = mx * s;
       p.vy = my * s;
       if (moving && !attacking) p.facing = Math.atan2(my, mx);
@@ -201,6 +228,40 @@ export class World {
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     this.collideStatic(p, PLAYER.radius);
+
+    // Give up on a spot that cannot be reached (inside or straight behind an obstacle).
+    if (p.hasTarget && t >= p.dodgeUntil) {
+      const moved = Math.hypot(p.x - p.px, p.y - p.py);
+      p.stuckFor = moved < Math.hypot(p.vx, p.vy) * dt * 0.3 ? p.stuckFor + dt : 0;
+      if (p.stuckFor > 0.35) {
+        p.hasTarget = false;
+        p.vx = p.vy = 0;
+      }
+    }
+  }
+
+  /**
+   * Walking in a straight line toward the target, returns the heading to take: straight ahead,
+   * or along the edge of an obstacle that is in the way.
+   */
+  private steerAround(p: PlayerState, dx: number, dy: number, remaining: number) {
+    let heading = Math.atan2(dy, dx);
+    let nearest = Infinity;
+    for (const o of this.obstacles) {
+      const r = o.r + PLAYER.radius + 0.05;
+      // A target inside the obstacle cannot be walked around.
+      if (Math.hypot(p.tx - o.x, p.ty - o.y) < r) continue;
+      const cx = o.x - p.x;
+      const cy = o.y - p.y;
+      const along = cx * dx + cy * dy;
+      const side = dx * cy - dy * cx;
+      if (along <= 0 || along >= remaining || along > r + 1.5 || Math.abs(side) >= r || along >= nearest) continue;
+      nearest = along;
+      const dist = Math.hypot(cx, cy);
+      const offset = Math.asin(Math.min(1, r / dist));
+      heading = Math.atan2(cy, cx) + (side > 0 ? -offset : offset);
+    }
+    return heading;
   }
 
   private resolveAttack() {

@@ -29,6 +29,7 @@ interface Fx {
   age: number;
   life: number;
   grow: number;
+  opacity: number;
 }
 
 export class GameView {
@@ -50,6 +51,7 @@ export class GameView {
   private shake = 0;
   private blobShadows = false;
   private tmp = new THREE.Vector3();
+  private markerGeo = new THREE.RingGeometry(0.35, 0.55, 24).rotateX(-Math.PI / 2);
   private telegraphGeo = new THREE.CircleGeometry(SKELETON.strikeRange, 32).rotateX(-Math.PI / 2);
   private slashGeo = new THREE.RingGeometry(
     PLAYER.attackRange * 0.7,
@@ -155,6 +157,15 @@ export class GameView {
     return hit ? { x: hit.x, y: hit.z } : null;
   }
 
+  /** Brief ring on the floor where the player was told to walk. */
+  showMoveMarker(x: number, y: number) {
+    const mat = new THREE.MeshBasicMaterial({ color: 0x7dffa0, transparent: true, opacity: 0.9, depthWrite: false });
+    const ring = new THREE.Mesh(this.markerGeo, mat);
+    ring.position.set(x, 0.09, y);
+    this.scene.add(ring);
+    this.fx.push({ obj: ring, mat, age: 0, life: 0.45, grow: -0.6, opacity: 0.9 });
+  }
+
   handleEvent(e: SimEvent, world: World) {
     const p = world.player;
     switch (e.type) {
@@ -173,7 +184,7 @@ export class GameView {
         slash.position.set(p.x, 1.1, p.y);
         slash.rotation.y = -p.facing;
         this.scene.add(slash);
-        this.fx.push({ obj: slash, mat, age: -PLAYER.attackHitDelay * 0.5, life: 0.2, grow: 0.15 });
+        this.fx.push({ obj: slash, mat, age: -PLAYER.attackHitDelay * 0.5, life: 0.2, grow: 0.15, opacity: 0.5 });
         break;
       }
       case 'dodge':
@@ -285,7 +296,7 @@ export class GameView {
       const k = Math.max(0, f.age) / f.life;
       f.obj.visible = f.age >= 0;
       f.obj.scale.setScalar(1 + f.grow * k);
-      f.mat.opacity = 0.5 * (1 - k);
+      f.mat.opacity = f.opacity * (1 - k);
       if (k < 1) return true;
       f.obj.removeFromParent();
       f.mat.dispose();

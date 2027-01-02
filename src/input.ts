@@ -1,44 +1,46 @@
 /** Raw keyboard and mouse state. The game loop turns this into a sim Input each frame. */
 export class InputState {
-  private down = new Set<string>();
   mouseX = 0;
   mouseY = 0;
+  /** Left button held: basic attack. */
   attack = false;
-  /** Set on key press, cleared by the game loop once consumed, so short taps are never missed. */
+  /** Right button held: walk to the cursor. */
+  move = false;
+  /** Set on press, cleared by the game loop once consumed, so short taps are never missed. */
+  moveClicked = false;
+  attackClicked = false;
   dodgeQueued = false;
   restartQueued = false;
   qualityQueued = false;
 
   constructor(target: HTMLElement) {
     window.addEventListener('keydown', (e) => {
+      if (e.repeat) return;
       if (e.code === 'Space') {
         e.preventDefault();
-        if (!e.repeat) this.dodgeQueued = true;
+        this.dodgeQueued = true;
       }
       if (e.code === 'KeyR') this.restartQueued = true;
-      if (e.code === 'KeyG' && !e.repeat) this.qualityQueued = true;
-      this.down.add(e.code);
+      if (e.code === 'KeyG') this.qualityQueued = true;
     });
-    window.addEventListener('keyup', (e) => this.down.delete(e.code));
     window.addEventListener('blur', () => {
-      this.down.clear();
       this.attack = false;
+      this.move = false;
     });
     window.addEventListener('mousemove', (e) => {
       this.mouseX = e.clientX;
       this.mouseY = e.clientY;
     });
-    target.addEventListener('mousedown', (e) => e.button === 0 && (this.attack = true));
-    window.addEventListener('mouseup', (e) => e.button === 0 && (this.attack = false));
+    target.addEventListener('mousedown', (e) => {
+      this.mouseX = e.clientX;
+      this.mouseY = e.clientY;
+      if (e.button === 0) this.attack = this.attackClicked = true;
+      if (e.button === 2) this.move = this.moveClicked = true;
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 0) this.attack = false;
+      if (e.button === 2) this.move = false;
+    });
     target.addEventListener('contextmenu', (e) => e.preventDefault());
-  }
-
-  get moveX() {
-    return Number(this.down.has('KeyD')) - Number(this.down.has('KeyA'));
-  }
-
-  /** Positive is toward the camera (south). */
-  get moveY() {
-    return Number(this.down.has('KeyS')) - Number(this.down.has('KeyW'));
   }
 }

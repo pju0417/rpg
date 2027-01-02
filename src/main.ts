@@ -32,7 +32,7 @@ async function main() {
     : '';
   if (import.meta.env.DEV) console.info('GPU:', view.gpuName || '(알 수 없음)');
   const keys = new InputState(container);
-  const input: Input = { moveX: 0, moveY: 0, aimX: 0, aimY: 0, attack: false, dodge: false };
+  const input: Input = { aimX: 0, aimY: 0, moveTo: false, attack: false, dodge: false };
   let world!: World;
 
   const start = () => {
@@ -57,20 +57,25 @@ async function main() {
     if (keys.restartQueued && world.player.dead) start();
     keys.restartQueued = false;
 
-    input.moveX = keys.moveX;
-    input.moveY = keys.moveY;
-    input.attack = keys.attack;
+    input.attack = keys.attack || keys.attackClicked;
+    keys.attackClicked = false;
     const aim = view.aimPoint(keys.mouseX, keys.mouseY);
     if (aim) {
       input.aimX = aim.x;
       input.aimY = aim.y;
     }
+    // A quick click still counts as an order even if the button is already up by this frame.
+    input.moveTo = keys.move || keys.moveClicked;
+    if (keys.moveClicked && !world.player.dead) view.showMoveMarker(input.aimX, input.aimY);
+    keys.moveClicked = false;
 
     acc += dt;
     while (acc >= STEP) {
       input.dodge = keys.dodgeQueued;
       keys.dodgeQueued = false;
       world.step(STEP, input);
+      input.moveTo = keys.move;
+      input.attack = keys.attack;
       acc -= STEP;
     }
 
